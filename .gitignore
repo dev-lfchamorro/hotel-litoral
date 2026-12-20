@@ -25,3 +25,7 @@ yarn-error.log*
 
 # files
 /src/assets/img/gallery/*
+
+# supabase cli
+/supabase/.temp
+/supabase/.branches
