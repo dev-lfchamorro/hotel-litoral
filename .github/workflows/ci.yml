@@ -1,0 +1,19 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, qa, prd]
+  push:
+    branches: [develop, qa]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  ci:
+    uses: ./.github/workflows/build.yml

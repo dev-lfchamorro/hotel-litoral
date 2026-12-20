@@ -1,0 +1,87 @@
+# Despliegue a producción (hotellitoral.com.br, UOL Host vía FTP)
+# Se dispara con cada push/merge a `prd`, o manualmente desde Actions.
+name: Deploy prd
+
+on:
+  push:
+    branches: [prd]
+  workflow_dispatch:
+
+concurrency:
+  group: deploy-prd
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/build.yml
+    with:
+      upload-artifact: true
+
+  # Opcional: se activa con la variable SUPABASE_MIGRATIONS=true y los secrets
+  # SUPABASE_ACCESS_TOKEN + SUPABASE_DB_PASSWORD en el environment `production`.
+  migrate:
+    name: supabase migrations
+    needs: build
+    if: vars.SUPABASE_MIGRATIONS == 'true'
+    runs-on: ubuntu-latest
+    environment: production
+    timeout-minutes: 10
+    env:
+      SUPABASE_ACCESS_TOKEN: ${{ secrets.SUPABASE_ACCESS_TOKEN }}
+      SUPABASE_DB_PASSWORD: ${{ secrets.SUPABASE_DB_PASSWORD }}
+      SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Link project
+        run: supabase link --project-ref "$SUPABASE_PROJECT_REF" --password "$SUPABASE_DB_PASSWORD"
+      - name: Push migrations
+        run: supabase db push --password "$SUPABASE_DB_PASSWORD" --yes
+
+  deploy:
+    name: ftp deploy
+    needs: [build, migrate]
+    # Corre si el build pasó y las migraciones no fallaron (o se omitieron)
+    if: always() && needs.build.result == 'success' && needs.migrate.result != 'failure' && needs.migrate.result != 'cancelled'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: https://hotellitoral.com.br
+    timeout-minutes: 20
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: build
+          path: build
+
+      # UOL Host solo acepta FTP sin TLS (AUTH TLS no implementado).
+      # Solo sube/borra archivos que el propio action subió antes
+      # (estado en .ftp-deploy-sync-state.json), así que el .htaccess del servidor se conserva.
+      - name: Upload via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftp
+          port: 21
+          local-dir: ./build/
+          server-dir: ${{ vars.FTP_SERVER_DIR }}
+
+      - name: Smoke test
+        run: |
+          sleep 5
+          for path in / /admin /rooms; do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "https://hotellitoral.com.br$path")
+            echo "$path -> $code"
+            [ "$code" = "200" ] || exit 1
+          done
+          expected=$(grep -o 'static/js/main\.[a-f0-9]*\.js' build/index.html)
+          published=$(curl -s https://hotellitoral.com.br/)
+          grep -q "$expected" <<< "$published" \
+            || { echo "::error::El index publicado no apunta a $expected"; exit 1; }

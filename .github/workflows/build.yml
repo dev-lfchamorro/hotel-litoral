@@ -1,0 +1,65 @@
+# Reusable: instala, valida tipos y genera el build de producción.
+name: Build
+
+on:
+  workflow_call:
+    inputs:
+      upload-artifact:
+        description: Sube la carpeta build/ como artefacto
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install
+        run: npm ci
+
+      - name: Typecheck
+        run: npx tsc --noEmit -p .
+
+      # El script de build usa `env-cmd -f .env`, así que el archivo debe existir.
+      # Los valores salen de Settings → Secrets and variables → Actions → Variables.
+      - name: Write .env
+        env:
+          REACT_APP_SUPABASE_URL: ${{ vars.REACT_APP_SUPABASE_URL }}
+          REACT_APP_API_URL: ${{ vars.REACT_APP_API_URL }}
+          REACT_APP_SUPABASE_CLIENT_ANON_KEY: ${{ vars.REACT_APP_SUPABASE_CLIENT_ANON_KEY }}
+          REACT_APP_GM_EMBED: ${{ vars.REACT_APP_GM_EMBED }}
+          REACT_APP_EMAIL_SENDER_ENABLED: ${{ vars.REACT_APP_EMAIL_SENDER_ENABLED || 'false' }}
+        run: |
+          for name in REACT_APP_SUPABASE_URL REACT_APP_API_URL REACT_APP_SUPABASE_CLIENT_ANON_KEY; do
+            if [ -z "${!name}" ]; then echo "::error::Falta la variable $name"; exit 1; fi
+          done
+          {
+            echo "REACT_APP_SUPABASE_URL=$REACT_APP_SUPABASE_URL"
+            echo "REACT_APP_API_URL=$REACT_APP_API_URL"
+            echo "REACT_APP_SUPABASE_CLIENT_ANON_KEY=$REACT_APP_SUPABASE_CLIENT_ANON_KEY"
+            echo "REACT_APP_GM_EMBED=$REACT_APP_GM_EMBED"
+            echo "REACT_APP_EMAIL_SENDER_ENABLED=$REACT_APP_EMAIL_SENDER_ENABLED"
+          } > .env
+
+      - name: Build
+        run: npm run build
+
+      - name: Upload build
+        if: inputs.upload-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: build
+          path: build/
+          retention-days: 7
+          if-no-files-found: error
